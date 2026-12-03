@@ -26,37 +26,43 @@ object LockState {
         redirectCooldownUntilMs = 0L
     }
 
-    fun activateHideAndSeek(context: Context, durationMs: Long = 60_000L) {
+    fun activateHideAndSeek(
+        context: Context,
+        lockedPackages: Set<String>,
+        durationMs: Long = 60_000L
+    ) {
         val pm = context.packageManager
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val launcherPkg = pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo?.packageName
 
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val pkgs = pm.queryIntentActivities(mainIntent, 0)
+        // Strictly exclude TUMI KE?, the launcher, and ALL lock-enabled apps!
+        val safeUnlockedPkgs = pm.queryIntentActivities(mainIntent, 0)
             .map { it.activityInfo.packageName }
             .distinct()
             .filter {
                 it != context.packageName &&
                     it != launcherPkg &&
+                    it !in lockedPackages &&
                     pm.getLaunchIntentForPackage(it) != null
             }
 
-        if (pkgs.size < 2) return
+        if (safeUnlockedPkgs.size < 2) return
 
-        val shuffled = pkgs.shuffled().toMutableList()
-        for (i in pkgs.indices) {
-            if (shuffled[i] == pkgs[i]) {
-                val next = (i + 1) % pkgs.size
+        val shuffled = safeUnlockedPkgs.shuffled().toMutableList()
+        for (i in safeUnlockedPkgs.indices) {
+            if (shuffled[i] == safeUnlockedPkgs[i]) {
+                val next = (i + 1) % safeUnlockedPkgs.size
                 val tmp = shuffled[i]
                 shuffled[i] = shuffled[next]
                 shuffled[next] = tmp
             }
         }
 
-        val map = HashMap<String, String>(pkgs.size)
-        for (i in pkgs.indices) {
-            map[pkgs[i]] = shuffled[i]
+        val map = HashMap<String, String>(safeUnlockedPkgs.size)
+        for (i in safeUnlockedPkgs.indices) {
+            map[safeUnlockedPkgs[i]] = shuffled[i]
         }
 
         hideAndSeekMap = map

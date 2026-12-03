@@ -6,7 +6,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -34,6 +33,7 @@ class LockActivity : FragmentActivity() {
     private var targetPackage: String = ""
     private var appLabel: String = "this app"
     private var statusMessage by mutableStateOf("Touch your fingerprint sensor")
+    private var isAlertState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +53,7 @@ class LockActivity : FragmentActivity() {
             LockScreenUI(
                 appLabel = appLabel,
                 statusMessage = statusMessage,
+                isAlert = isAlertState,
                 onScanAgain = { launchFingerprintPrompt() },
                 onNotMe = { onNotMePressed() }
             )
@@ -66,6 +67,7 @@ class LockActivity : FragmentActivity() {
         targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE).orEmpty()
         appLabel = intent.getStringExtra(EXTRA_APP_LABEL) ?: "this app"
         statusMessage = "Touch your fingerprint sensor"
+        isAlertState = false
         launchFingerprintPrompt()
     }
 
@@ -79,6 +81,7 @@ class LockActivity : FragmentActivity() {
         val canAuth = biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
             statusMessage = "No fingerprint enrolled on this phone!"
+            isAlertState = true
             return
         }
 
@@ -95,7 +98,8 @@ class LockActivity : FragmentActivity() {
                 }
 
                 override fun onAuthenticationFailed() {
-                    statusMessage = "Not recognized! Tumi ke?"
+                    statusMessage = "Oi! Wrong finger! Tumi ke?!"
+                    isAlertState = true
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -105,8 +109,10 @@ class LockActivity : FragmentActivity() {
                         errorCode == BiometricPrompt.ERROR_CANCELED
                     ) {
                         statusMessage = "Fingerprint required to open $appLabel"
+                        isAlertState = false
                     } else {
                         statusMessage = errString.toString()
+                        isAlertState = true
                     }
                 }
             }
@@ -125,7 +131,11 @@ class LockActivity : FragmentActivity() {
 
     private fun onNotMePressed() {
         if (prefs.isHideAndSeekEnabled()) {
-            LockState.activateHideAndSeek(this, durationMs = 60_000L)
+            LockState.activateHideAndSeek(
+                context = this,
+                lockedPackages = prefs.getLockedPackages(),
+                durationMs = 60_000L
+            )
         }
         LockState.isLockScreenOpen = false
         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
@@ -138,75 +148,91 @@ class LockActivity : FragmentActivity() {
 }
 
 @Composable
-private fun LockScreenUI(
+fun LockScreenUI(
     appLabel: String,
     statusMessage: String,
+    isAlert: Boolean,
     onScanAgain: () -> Unit,
     onNotMe: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF111116))
+            .background(Color(0xFF120709))
             .safeDrawingPadding()
-            .padding(32.dp),
+            .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_tumi_logo),
-            contentDescription = "TUMI KE Logo",
-            modifier = Modifier.size(110.dp)
+        AnimatedSpyMascot(
+            isAlert = isAlert,
+            modifier = Modifier.size(140.dp)
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Text(
             text = "TUMI KE?",
-            color = Color.White,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
+            color = Color(0xFFFFF1F2),
+            fontSize = 32.sp,
+            fontWeight = FontWeight.ExtraBold,
             letterSpacing = 1.5.sp
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "Opening $appLabel",
-            color = Color(0xFF9D8CFF),
+            text = appLabel,
+            color = Color(0xFFEF4444),
             fontSize = 15.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.SemiBold
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Text(
             text = statusMessage,
-            color = Color(0xFFA1A1AA),
+            color = Color(0xFFD6A3AA),
             fontSize = 14.sp,
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(36.dp))
+        Spacer(modifier = Modifier.height(34.dp))
 
         Button(
             onClick = onScanAgain,
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF9D8CFF),
-                contentColor = Color(0xFF111116)
+                containerColor = Color(0xFFB91C1C),
+                contentColor = Color(0xFFFFF1F2)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(54.dp)
         ) {
-            Text("Scan Fingerprint", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text("Scan Fingerprint", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-        TextButton(onClick = onNotMe) {
-            Text("Not me", color = Color(0xFFA1A1AA))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            AnimatedNotMePeeker(modifier = Modifier.size(46.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onNotMe,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, Color(0xFF7F1D1D)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFF210D12),
+                    contentColor = Color(0xFFFCA5A5)
+                ),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Text("Not me", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
         }
     }
 }

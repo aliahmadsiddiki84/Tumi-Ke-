@@ -118,6 +118,34 @@ class AppLockService : Service() {
             return
         }
 
+        val lockedPackages = prefs.getLockedPackages()
+
+        // 1. Always protect lock-enabled apps first (never let Hide & Seek open them!)
+        if (activePkg in lockedPackages) {
+            if (activePkg != LockState.unlockedPackage && !LockState.isLockScreenOpen) {
+                val appLabel = try {
+                    val info = packageManager.getApplicationInfo(activePkg, 0)
+                    packageManager.getApplicationLabel(info).toString()
+                } catch (_: Exception) {
+                    "this app"
+                }
+
+                LockState.isLockScreenOpen = true
+                val lockIntent = Intent(this, LockActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(LockActivity.EXTRA_TARGET_PACKAGE, activePkg)
+                    putExtra(LockActivity.EXTRA_APP_LABEL, appLabel)
+                }
+                startActivity(lockIntent)
+            }
+            return
+        }
+
+        if (LockState.unlockedPackage != null && activePkg != LockState.unlockedPackage) {
+            LockState.unlockedPackage = null
+        }
+
+        // 2. Hide & Seek plays ONLY among unlocked apps
         if (LockState.isHideAndSeekActive()) {
             if (activePkg == LockState.lastRedirectTarget) {
                 return
@@ -127,7 +155,7 @@ class AppLockService : Service() {
             }
 
             val disguisedPkg = LockState.hideAndSeekMap[activePkg]
-            if (disguisedPkg != null) {
+            if (disguisedPkg != null && disguisedPkg !in lockedPackages) {
                 val launchIntent = packageManager.getLaunchIntentForPackage(disguisedPkg)
                 if (launchIntent != null) {
                     LockState.lastRedirectSource = activePkg
@@ -139,35 +167,8 @@ class AppLockService : Service() {
                             Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                     )
                     startActivity(launchIntent)
-                    return
                 }
             }
-            return
-        }
-
-        if (LockState.unlockedPackage != null && activePkg != LockState.unlockedPackage) {
-            LockState.unlockedPackage = null
-        }
-
-        val lockedPackages = prefs.getLockedPackages()
-        if (activePkg in lockedPackages &&
-            activePkg != LockState.unlockedPackage &&
-            !LockState.isLockScreenOpen
-        ) {
-            val appLabel = try {
-                val info = packageManager.getApplicationInfo(activePkg, 0)
-                packageManager.getApplicationLabel(info).toString()
-            } catch (_: Exception) {
-                "this app"
-            }
-
-            LockState.isLockScreenOpen = true
-            val lockIntent = Intent(this, LockActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(LockActivity.EXTRA_TARGET_PACKAGE, activePkg)
-                putExtra(LockActivity.EXTRA_APP_LABEL, appLabel)
-            }
-            startActivity(lockIntent)
         }
     }
 
@@ -192,6 +193,7 @@ class AppLockService : Service() {
         )
         return NotificationCompat.Builder(this, "tumike_guard")
             .setSmallIcon(R.drawable.ic_tumi_logo)
+            .setColor(0xFFB91C1C.toInt())
             .setContentTitle("TUMI KE? is watching")
             .setContentText("Fingerprint lock active for $count app(s)")
             .setContentIntent(openAppIntent)

@@ -33,7 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +57,13 @@ class MainActivity : FragmentActivity() {
     private var hasFingerprint by mutableStateOf(false)
     private var hideAndSeekActive by mutableStateOf(false)
 
+    // Always fingerprint-locked until owner verifies
+    private var isAppUnlocked by mutableStateOf(false)
+    private var gateStatus by mutableStateOf("Verify your fingerprint to manage locks")
+    private var gateAlert by mutableStateOf(false)
+    private var isPromptShowing = false
+    private var skipNextStopLock = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = LockPrefs(this)
@@ -66,24 +72,38 @@ class MainActivity : FragmentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    background = Color(0xFF111116),
-                    surface = Color(0xFF1B1B22),
-                    primary = Color(0xFF9D8CFF),
-                    onPrimary = Color(0xFF111116),
-                    onBackground = Color.White,
-                    onSurface = Color.White
+                    background = Color(0xFF120709),
+                    surface = Color(0xFF210D12),
+                    primary = Color(0xFFB91C1C),
+                    onPrimary = Color(0xFFFFF1F2),
+                    onBackground = Color(0xFFFFF1F2),
+                    onSurface = Color(0xFFFFF1F2)
                 )
             ) {
-                MainScreen(
-                    prefs = prefs,
-                    hasUsageAccess = hasUsageAccess,
-                    hasOverlayAccess = hasOverlayAccess,
-                    hasNotificationAccess = hasNotificationAccess,
-                    hasFingerprint = hasFingerprint,
-                    hideAndSeekActive = hideAndSeekActive,
-                    onStopHideAndSeek = { verifyOwnerToStopHideAndSeek() },
-                    onPermissionsUpdated = { refreshStates() }
-                )
+                if (!isAppUnlocked && hasFingerprint) {
+                    LockScreenUI(
+                        appLabel = "TUMI KE? Settings",
+                        statusMessage = gateStatus,
+                        isAlert = gateAlert,
+                        onScanAgain = { promptOwnerUnlock() },
+                        onNotMe = { onGateNotMe() }
+                    )
+                } else {
+                    MainScreen(
+                        prefs = prefs,
+                        hasUsageAccess = hasUsageAccess,
+                        hasOverlayAccess = hasOverlayAccess,
+                        hasNotificationAccess = hasNotificationAccess,
+                        hasFingerprint = hasFingerprint,
+                        hideAndSeekActive = hideAndSeekActive,
+                        onLaunchingPermissionScreen = { skipNextStopLock = true },
+                        onStopHideAndSeek = {
+                            LockState.stopHideAndSeek()
+                            refreshStates()
+                        },
+                        onPermissionsUpdated = { refreshStates() }
+                    )
+                }
             }
         }
     }
@@ -91,6 +111,86 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         refreshStates()
+        if (!isAppUnlocked && hasFingerprint && !isPromptShowing) {
+            promptOwnerUnlock()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!skipNextStopLock) {
+            isAppUnlocked = false
+            gateStatus = "Verify your fingerprint to manage locks"
+            gateAlert = false
+        }
+        skipNextStopLock = false
+    }
+
+    private fun promptOwnerUnlock() {
+        if (!hasFingerprint) {
+            isAppUnlocked = true
+            return
+        }
+        isPromptShowing = true
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    isPromptShowing = false
+                    isAppUnlocked = true
+                    gateAlert = false
+                    LockState.stopHideAndSeek()
+                    refreshStates()
+                }
+
+                override fun onAuthenticationFailed() {
+                    gateStatus = "Oi! Wrong finger! Tumi ke?!"
+                    gateAlert = true
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    isPromptShowing = false
+                    if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) {
+                        onGateNotMe()
+                    } else if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                    ) {
+                        gateStatus = "Fingerprint needed to open TUMI KE?"
+                        gateAlert = false
+                    } else {
+                        gateStatus = errString.toString()
+                        gateAlert = true
+                    }
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("TUMI KE?")
+            .setSubtitle("Unlock app lock settings")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .setNegativeButtonText("Not me")
+            .setConfirmationRequired(false)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun onGateNotMe() {
+        isPromptShowing = false
+        if (prefs.isHideAndSeekEnabled()) {
+            LockState.activateHideAndSeek(
+                context = this,
+                lockedPackages = prefs.getLockedPackages(),
+                durationMs = 60_000L
+            )
+        }
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        startActivity(homeIntent)
+        finish()
     }
 
     private fun refreshStates() {
@@ -107,33 +207,6 @@ class MainActivity : FragmentActivity() {
         hideAndSeekActive = LockState.isHideAndSeekActive()
 
         syncGuardService()
-    }
-
-    private fun verifyOwnerToStopHideAndSeek() {
-        if (!hasFingerprint) {
-            LockState.stopHideAndSeek()
-            refreshStates()
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(this)
-        val prompt = BiometricPrompt(
-            this,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    LockState.stopHideAndSeek()
-                    refreshStates()
-                }
-            }
-        )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("TUMI KE?")
-            .setSubtitle("Scan fingerprint to stop Hide & Seek")
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .setNegativeButtonText("Cancel")
-            .setConfirmationRequired(false)
-            .build()
-        prompt.authenticate(info)
     }
 
     private fun syncGuardService() {
@@ -165,6 +238,7 @@ private fun MainScreen(
     hasNotificationAccess: Boolean,
     hasFingerprint: Boolean,
     hideAndSeekActive: Boolean,
+    onLaunchingPermissionScreen: () -> Unit,
     onStopHideAndSeek: () -> Unit,
     onPermissionsUpdated: () -> Unit
 ) {
@@ -214,16 +288,16 @@ private fun MainScreen(
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF111116))
+            .background(Color(0xFF120709))
             .safeDrawingPadding(),
-        color = Color(0xFF111116)
+        color = Color(0xFF120709)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 20.dp)
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -231,23 +305,22 @@ private fun MainScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_tumi_logo),
-                        contentDescription = "TUMI KE Logo",
-                        modifier = Modifier.size(44.dp)
+                    AnimatedSpyMascot(
+                        isAlert = false,
+                        modifier = Modifier.size(54.dp)
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
                             text = "TUMI KE?",
                             fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFFFF1F2)
                         )
                         Text(
                             text = if (protectionEnabled) "${lockedPackages.size} locked - Fingerprint only" else "Paused",
                             fontSize = 12.sp,
-                            color = Color(0xFFA1A1AA)
+                            color = Color(0xFFD6A3AA)
                         )
                     }
                 }
@@ -260,8 +333,10 @@ private fun MainScreen(
                         onPermissionsUpdated()
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF111116),
-                        checkedTrackColor = Color(0xFF9D8CFF)
+                        checkedThumbColor = Color(0xFFFFF1F2),
+                        checkedTrackColor = Color(0xFFB91C1C),
+                        uncheckedThumbColor = Color(0xFFD6A3AA),
+                        uncheckedTrackColor = Color(0xFF38161E)
                     )
                 )
             }
@@ -271,7 +346,7 @@ private fun MainScreen(
             if (hideAndSeekActive) {
                 SetupBanner(
                     title = "Hide & Seek is running!",
-                    subtitle = "Apps are swapping places for 60s.",
+                    subtitle = "Unlocked apps are playing hide & seek.",
                     buttonText = "Stop"
                 ) {
                     onStopHideAndSeek()
@@ -285,6 +360,7 @@ private fun MainScreen(
                     subtitle = "Add a fingerprint in phone Settings first.",
                     buttonText = "Settings"
                 ) {
+                    onLaunchingPermissionScreen()
                     context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -296,6 +372,7 @@ private fun MainScreen(
                     subtitle = "Needed to detect which app is opened.",
                     buttonText = "Grant"
                 ) {
+                    onLaunchingPermissionScreen()
                     context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -307,6 +384,7 @@ private fun MainScreen(
                     subtitle = "Needed to show lock and swap apps.",
                     buttonText = "Grant"
                 ) {
+                    onLaunchingPermissionScreen()
                     context.startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -323,6 +401,7 @@ private fun MainScreen(
                     subtitle = "Keeps TUMI KE? active in background.",
                     buttonText = "Allow"
                 ) {
+                    onLaunchingPermissionScreen()
                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -332,20 +411,22 @@ private fun MainScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF1B1B22))
+                    .background(Color(0xFF210D12))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                AnimatedHideSeekBuddy(modifier = Modifier.size(42.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Hide & Seek Prank",
-                        color = Color.White,
+                        color = Color(0xFFFFF1F2),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Tap 'Not me' -> apps swap dress for 60s",
-                        color = Color(0xFFA1A1AA),
+                        text = "Unlocked apps swap places for 60s",
+                        color = Color(0xFFD6A3AA),
                         fontSize = 12.sp
                     )
                 }
@@ -356,8 +437,10 @@ private fun MainScreen(
                         prefs.setHideAndSeekEnabled(enabled)
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF111116),
-                        checkedTrackColor = Color(0xFF9D8CFF)
+                        checkedThumbColor = Color(0xFFFFF1F2),
+                        checkedTrackColor = Color(0xFFB91C1C),
+                        uncheckedThumbColor = Color(0xFFD6A3AA),
+                        uncheckedTrackColor = Color(0xFF38161E)
                     )
                 )
             }
@@ -367,24 +450,24 @@ private fun MainScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search apps...", color = Color(0xFF71717A)) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF71717A)) },
+                placeholder = { Text("Search apps...", color = Color(0xFFA87078)) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFFA87078)) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color(0xFF71717A))
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color(0xFFA87078))
                         }
                     }
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF9D8CFF),
-                    unfocusedBorderColor = Color(0xFF272732),
-                    focusedContainerColor = Color(0xFF1B1B22),
-                    unfocusedContainerColor = Color(0xFF1B1B22),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
+                    focusedBorderColor = Color(0xFFDC2626),
+                    unfocusedBorderColor = Color(0xFF3F1821),
+                    focusedContainerColor = Color(0xFF210D12),
+                    unfocusedContainerColor = Color(0xFF210D12),
+                    focusedTextColor = Color(0xFFFFF1F2),
+                    unfocusedTextColor = Color(0xFFFFF1F2)
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -393,12 +476,13 @@ private fun MainScreen(
 
             if (isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF9D8CFF))
+                    CircularProgressIndicator(color = Color(0xFFDC2626))
                 }
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     items(displayedApps, key = { it.packageName }) { app ->
                         val isLocked = app.packageName in lockedPackages
@@ -406,7 +490,7 @@ private fun MainScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF1B1B22))
+                                .background(if (isLocked) Color(0xFF2E1017) else Color(0xFF210D12))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -420,7 +504,7 @@ private fun MainScreen(
                             Spacer(modifier = Modifier.width(14.dp))
                             Text(
                                 text = app.name,
-                                color = Color.White,
+                                color = Color(0xFFFFF1F2),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f)
@@ -433,13 +517,32 @@ private fun MainScreen(
                                     onPermissionsUpdated()
                                 },
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color(0xFF111116),
-                                    checkedTrackColor = Color(0xFF9D8CFF)
+                                    checkedThumbColor = Color(0xFFFFF1F2),
+                                    checkedTrackColor = Color(0xFFB91C1C),
+                                    uncheckedThumbColor = Color(0xFFD6A3AA),
+                                    uncheckedTrackColor = Color(0xFF38161E)
                                 )
                             )
                         }
                     }
                 }
+            }
+
+            // Cute animated footer buddy peeking at the bottom
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedNotMePeeker(modifier = Modifier.size(34.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Only your finger knows the truth!",
+                    color = Color(0xFFA87078),
+                    fontSize = 12.sp
+                )
             }
         }
     }
@@ -456,13 +559,13 @@ private fun SetupBanner(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF232033))
+            .background(Color(0xFF331118))
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(subtitle, color = Color(0xFFB4B4C2), fontSize = 12.sp)
+            Text(title, color = Color(0xFFFFF1F2), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(subtitle, color = Color(0xFFFCA5A5), fontSize = 12.sp)
         }
         Spacer(modifier = Modifier.width(10.dp))
         Button(
@@ -470,8 +573,8 @@ private fun SetupBanner(
             shape = RoundedCornerShape(12.dp),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF9D8CFF),
-                contentColor = Color(0xFF111116)
+                containerColor = Color(0xFFB91C1C),
+                contentColor = Color(0xFFFFF1F2)
             )
         ) {
             Text(buttonText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
